@@ -29,6 +29,9 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
                 children: [
                     TestFile("file.c"),
                     TestFile("Support.xcframework"),
+                    TestFile("Zulu.xcframework"),
+                    TestFile("Alpha.xcframework"),
+                    TestFile("Echo.xcframework"),
                     TestFile("Info.plist")
                 ]),
             buildConfigurations: [
@@ -51,7 +54,7 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
                     ],
                     buildPhases: [
                         TestSourcesBuildPhase(["file.c"]),
-                        TestFrameworksBuildPhase(["Support.xcframework"]),
+                        TestFrameworksBuildPhase(["Support.xcframework", "Zulu.xcframework", "Alpha.xcframework", "Echo.xcframework"]),
                         TestCopyFilesBuildPhase(["Support.xcframework"], destinationSubfolder: .frameworks),
                     ],
                     dependencies: []
@@ -74,6 +77,14 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
         try fs.createDirectory(supportXCFrameworkPath, recursive: true)
         let infoLookup = try await getCore()
         try await XCFrameworkTestSupport.writeXCFramework(supportXCFramework, fs: fs, path: supportXCFrameworkPath, infoLookup: infoLookup)
+        for name in ["Zulu", "Alpha", "Echo"] {
+            let xcframework = try XCFramework(version: Version(1, 0), libraries: [
+                XCFramework.Library(libraryIdentifier: "arm64-apple-macos\(core.loadSDK(.macOS).defaultDeploymentTarget)", supportedPlatform: "macos", supportedArchitectures: ["arm64"], platformVariant: nil, libraryPath: Path("\(name).framework"), binaryPath: Path("\(name).framework/Versions/A/\(name)"), headersPath: nil),
+            ])
+            let path = Path(SRCROOT).join("\(name).xcframework")
+            try fs.createDirectory(path, recursive: true)
+            try await XCFrameworkTestSupport.writeXCFramework(xcframework, fs: fs, path: path, infoLookup: infoLookup)
+        }
 
         try await tester.checkBuild(BuildParameters(action: .build, configuration: "Debug"), runDestination: .macOS, fs: fs) { results in
             let selectedLibraryPath = supportXCFrameworkPath.join("arm64-apple-macos\(core.loadSDK(.macOS).defaultDeploymentTarget)")
@@ -82,7 +93,7 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
             #expect(!results.buildPlan.invalidationPaths.contains(supportXCFrameworkPath))
 
             var processSupportXCFrameworkTask: (any PlannedTask)?
-            results.checkTask(.matchRuleType("ProcessXCFramework")) { task in
+            results.checkTask(.matchRule(["ProcessXCFramework", "\(SRCROOT)/Support.xcframework", "\(SRCROOT)/build/Debug/Support.framework", "macos"])) { task in
                 task.checkCommandLine(["builtin-process-xcframework", "--xcframework", "\(SRCROOT)/Support.xcframework", "--platform", "macos", "--library-identifier", "arm64-apple-macos\(core.loadSDK(.macOS).defaultDeploymentTarget)", "--target-path", "\(SRCROOT)/build/Debug"])
                 task.checkInputs([
                     .path("\(SRCROOT)/Support.xcframework"),
@@ -98,6 +109,12 @@ fileprivate struct XCFrameworkTaskConstructionTests: CoreBasedTests {
 
             try results.checkTarget("App") { target in
                 results.checkNoDiagnostics()
+                let startLinking = try #require(results.getTask(.matchTarget(target), .matchRuleType("Gate"), .matchRuleItemPattern(.suffix("begin-linking"))))
+                let xcframeworkInputs = startLinking.inputs.map(\.path).filter {
+                    $0.str.hasPrefix("\(SRCROOT)/build/Debug/") && $0.str.contains(".framework")
+                }
+                #expect(xcframeworkInputs == xcframeworkInputs.sorted())
+
                 // Validate that the compile tas has the include path, which is simply the default of "-I\(SRCROOT)/build/Debug/include". Also ensure there are no unexpected items.
                 try results.checkTask(.matchTarget(target), .matchRuleType("CompileC")) { task in
                     // There needs to be a strong dependency on the XCFramework processing.

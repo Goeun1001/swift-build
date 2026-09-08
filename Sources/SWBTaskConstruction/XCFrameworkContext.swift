@@ -103,7 +103,7 @@ final class XCFrameworkContext: Sendable {
             for (key, config) in state.copyConfigurations {
                 index[key.guid, default: []].append(contentsOf: config.outputs)
             }
-            state.outputsByGuid = index
+            state.outputsByGuid = index.mapValues { $0.sorted() }
             state.isFrozen = true
         }
     }
